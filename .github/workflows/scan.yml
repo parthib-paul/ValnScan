@@ -1,0 +1,122 @@
+name: Security Scan
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    # Run daily at 2 AM UTC
+    - cron: '0 2 * * *'
+
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: [3.10, 3.11, 3.12]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ matrix.python-version }}
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e .
+        pip install pytest pytest-cov
+
+    - name: Run unit tests
+      run: |
+        pytest tests/ -v --cov=vulnscan --cov-report=xml
+
+    - name: Run security scan on examples
+      run: |
+        vulnscan examples/ --format json > scan-results.json
+        vulnscan examples/ --format table
+
+    - name: Upload scan results
+      uses: actions/upload-artifact@v3
+      with:
+        name: security-scan-results-python-${{ matrix.python-version }}
+        path: scan-results.json
+
+    - name: Run security scan on codebase
+      run: |
+        vulnscan . --format json > codebase-scan-results.json
+        vulnscan . --format table
+
+    - name: Upload codebase scan results
+      uses: actions/upload-artifact@v3
+      with:
+        name: codebase-scan-results-python-${{ matrix.python-version }}
+        path: codebase-scan-results.json
+
+    - name: Check for critical vulnerabilities
+      run: |
+        vulnscan . --format json | jq '.findings[] | select(.severity == "HIGH")' > critical-findings.json
+        if [ -s critical-findings.json ]; then
+          echo "Critical vulnerabilities found:"
+          cat critical-findings.json
+          exit 1
+        else
+          echo "No critical vulnerabilities found"
+        fi
+
+    - name: Upload coverage reports
+      uses: codecov/codecov-action@v3
+      with:
+        file: ./coverage.xml
+        flags: unittests
+        name: codecov-umbrella
+
+  security-report:
+    runs-on: ubuntu-latest
+    needs: security-scan
+    if: always()
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Download all artifacts
+      uses: actions/download-artifact@v3
+
+    - name: Generate security report
+      run: |
+        echo "# Security Scan Report" > security-report.md
+        echo "" >> security-report.md
+        echo "## Scan Results" >> security-report.md
+        echo "" >> security-report.md
+        
+        # Find and process scan results
+        for file in security-scan-results-python-*/scan-results.json; do
+          if [ -f "$file" ]; then
+            echo "### Examples Scan Results" >> security-report.md
+            echo '```json' >> security-report.md
+            cat "$file" >> security-report.md
+            echo '```' >> security-report.md
+            echo "" >> security-report.md
+          fi
+        done
+        
+        for file in codebase-scan-results-python-*/codebase-scan-results.json; do
+          if [ -f "$file" ]; then
+            echo "### Codebase Scan Results" >> security-report.md
+            echo '```json' >> security-report.md
+            cat "$file" >> security-report.md
+            echo '```' >> security-report.md
+            echo "" >> security-report.md
+          fi
+        done
+
+    - name: Upload security report
+      uses: actions/upload-artifact@v3
+      with:
+        name: security-report
+        path: security-report.md
